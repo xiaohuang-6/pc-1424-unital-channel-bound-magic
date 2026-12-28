@@ -1,0 +1,33 @@
+PC-1424 VERIFICATION PASSED
+  audit_checked_by_calculation: 11
+  audit_discrepancies_flagged: 4
+  audit_manual_reading_only: 8
+  c1_count: 24
+  code_15q_rm_eps_fix: 0.1414802927
+  code_5q_delta_fix_over_6748: 8211.33
+  code_5q_face_l1: 7/8
+  code_5q_u_fix_exact: 1/sqrt(7)
+  cpp_cases_checked: 30
+  cpp_live_recompiled: True
+  cspo_equals_conv_c1_proved: True
+  depol_T_p030_ea_minW: -0.16464646
+  depol_T_p030_pm_minW: 0.01005051
+  depol_T_p_cspo: 0.4530818393
+  depol_T_p_s: 0.2928932188
+  depol_rt_pi3_p040_L2_minW: -0.0
+  depol_rt_pi3_p040_neg2: 0
+  depol_rt_pi3_p040_tie_nt2: 22248
+  extent_ket_H: 1.1715728753
+  extent_ket_T: 1.2679491924
+  m2_ket_H: 0.4150374993
+  m2_ket_T: 0.5849625007
+  manifest_files_ok: 14
+  r0_exact_neg2: 0
+  r0_exact_tie_nt2: 0
+  r_sep_bell_zz_bloch: ['2/3', '2/3', '0']
+  r_sep_rom_exact: 5/4
+  sharp_base_ratio_n15: 27.760413
+  stab2_count: 60
+  stab3_count: 1080
+  stab5_count: 2423520
+SUMMARY_JSON={"audit_checked_by_calculation": 11, "audit_discrepancies_flagged": 4, "audit_manual_reading_only": 8, "c1_count": 24, "code_15q_rm_eps_fix": 0.1414802927, "code_5q_delta_fix_over_6748": 8211.33, "code_5q_face_l1": "7/8", "code_5q_u_fix_exact": "1/sqrt(7)", "cpp_cases_checked": 30, "cpp_live_recompiled": true, "cspo_equals_conv_c1_proved": true, "depol_T_p030_ea_minW": -0.16464646, "depol_T_p030_pm_minW": 0.01005051, "depol_T_p_cspo": 0.4530818393, "depol_T_p_s": 0.2928932188, "depol_rt_pi3_p040_L2_minW": -0.0, "depol_rt_pi3_p040_neg2": 0, "depol_rt_pi3_p040_tie_nt2": 22248, "extent_ket_H": 1.1715728753, "extent_ket_T": 1.2679491924, "m2_ket_H": 0.4150374993, "m2_ket_T": 0.5849625007, "manifest_files_ok": 14, "r0_exact_neg2": 0, "r0_exact_tie_nt2": 0, "r_sep_bell_zz_bloch": ["2/3", "2/3", "0"], "r_sep_rom_exact": "5/4", "sharp_base_ratio_n15": 27.760413, "stab2_count": 60, "stab3_count": 1080, "stab5_count": 2423520}
