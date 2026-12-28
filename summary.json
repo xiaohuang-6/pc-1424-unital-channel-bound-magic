@@ -24,6 +24,8 @@
   "manifest_files_ok": 14,
   "r0_exact_neg2": 0,
   "r0_exact_tie_nt2": 0,
+  "r0_iso_eps_star_eta0005": 0.3316722037,
+  "r0_xy_eps_star_eta0005": 0.3325,
   "r_sep_bell_zz_bloch": [
     "2/3",
     "2/3",

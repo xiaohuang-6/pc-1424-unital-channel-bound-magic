@@ -430,6 +430,229 @@ EvalResult eval_all(const std::vector<Subspace> &subs,
     return res;
 }
 
+struct PathCertResult {
+    double min_f = 1e9;
+    double min_f_t = 0.0;
+    uint64_t n_viol = 0;
+    uint64_t total_states = 0;
+    StabStateSpec min_spec{};
+};
+
+// Certify f(t) = <phi | (W - L1(t*eps_max)*I) x (J(t*eps_max)^T)^{xL} | phi> >= 0
+// for EVERY continuous t in [0, 1] and EVERY pure stabilizer state in STAB_{2L+1},
+// using exact degree-<=3 interpolation at t = 0, 1/3, 2/3, 1 and analytical minimization.
+template <int L>
+PathCertResult eval_path_cert(const std::vector<Subspace> &subs,
+                              const std::array<std::array<std::array<cd, 4>, 4>, 4> &JT_arr,
+                              const std::array<double, 4> &L1_arr,
+                              double tol = 1e-11) {
+    constexpr int n = 2 * L + 1;
+    constexpr int dim = 1 << n;
+    constexpr int MAXD = 1 << n;
+    std::array<std::array<cd, 2>, 2> OpI = {{{cd(1, 0), cd(0, 0)}, {cd(0, 0), cd(1, 0)}}};
+    std::array<std::array<cd, 2>, 2> OpW = {{{cd(0, 0), cd(-1, 1)}, {cd(-1, -1), cd(2, 0)}}};
+    std::array<std::vector<cd>, 4> MD;
+    for (int s = 0; s < 4; ++s) {
+        std::array<std::array<cd, 2>, 2> OpD = {{{OpW[0][0] - L1_arr[s] * OpI[0][0], OpW[0][1]},
+                                                 {OpW[1][0], OpW[1][1] - L1_arr[s] * OpI[1][1]}}};
+        MD[s] = build_op<L>(JT_arr[s], OpD);
+    }
+
+    PathCertResult res;
+    static cd GD[4][MAXD][MAXD];
+    double fD[4][MAXD];
+    int x_arr[MAXD];
+    int q_sym_row[MAXN];
+    int q_d_par[MAXD];
+    int qsym_d[MAXD];
+
+    auto eval_cubic_min = [](double y0, double y1, double y2, double y3, double &tmin_out) -> double {
+        double c0 = y0;
+        double c1 = -5.5 * y0 + 9.0 * y1 - 4.5 * y2 + y3;
+        double c2 = 9.0 * y0 - 22.5 * y1 + 18.0 * y2 - 4.5 * y3;
+        double c3 = -4.5 * y0 + 13.5 * y1 - 13.5 * y2 + 4.5 * y3;
+        auto val = [&](double t) { return c0 + t * (c1 + t * (c2 + t * c3)); };
+        double mn = y0, tm = 0.0;
+        if (y3 < mn) { mn = y3; tm = 1.0; }
+        double a = 3.0 * c3, b = 2.0 * c2, c = c1;
+        if (std::abs(a) < 1e-18) {
+            if (std::abs(b) > 1e-18) {
+                double t = -c / b;
+                if (t > 0.0 && t < 1.0) {
+                    double v = val(t);
+                    if (v < mn) { mn = v; tm = t; }
+                }
+            }
+        } else {
+            double disc = b * b - 4.0 * a * c;
+            if (disc >= 0.0) {
+                double sd = std::sqrt(disc);
+                for (double t : {(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)}) {
+                    if (t > 0.0 && t < 1.0) {
+                        double v = val(t);
+                        if (v < mn) { mn = v; tm = t; }
+                    }
+                }
+            }
+        }
+        tmin_out = tm;
+        return mn;
+    };
+
+    for (const auto &sp : subs) {
+        int k = sp.k;
+        int D = 1 << k;
+        double invD = 1.0 / static_cast<double>(D);
+        for (int u = 0; u < D; ++u) {
+            int x = sp.v0;
+            for (int a = 0; a < k; ++a) if ((u >> a) & 1) x ^= sp.basis[a];
+            x_arr[u] = x;
+        }
+        for (int d = 0; d < D; ++d) {
+            for (int s = 0; s < 4; ++s) {
+                for (int u = 0; u < D; ++u) {
+                    int r = x_arr[u], c = x_arr[u ^ d];
+                    GD[s][d][u] = MD[s][r * dim + c] * invD;
+                }
+                fwht(GD[s][d], D);
+            }
+        }
+        int npairs = k * (k - 1) / 2;
+        int nQ = 1 << npairs;
+        int nA = 1 << k;
+        int pa[16], pb[16];
+        int idx = 0;
+        for (int a = 0; a < k; ++a)
+            for (int b = a + 1; b < k; ++b) { pa[idx] = a; pb[idx] = b; ++idx; }
+
+        for (int Q = 0; Q < nQ; ++Q) {
+            for (int a = 0; a < k; ++a) q_sym_row[a] = 0;
+            for (int p = 0; p < npairs; ++p) {
+                if ((Q >> p) & 1) {
+                    q_sym_row[pa[p]] |= (1 << pb[p]);
+                    q_sym_row[pb[p]] |= (1 << pa[p]);
+                }
+            }
+            for (int d = 0; d < D; ++d) {
+                int qp = 0;
+                for (int p = 0; p < npairs; ++p)
+                    if (((Q >> p) & 1) && ((d >> pa[p]) & 1) && ((d >> pb[p]) & 1)) qp ^= 1;
+                q_d_par[d] = qp;
+                int mm = 0;
+                for (int a = 0; a < k; ++a) if ((d >> a) & 1) mm ^= q_sym_row[a];
+                qsym_d[d] = mm;
+            }
+            for (int alpha = 0; alpha < nA; ++alpha) {
+                for (int d = 0; d < D; ++d) {
+                    int m = qsym_d[d] ^ (alpha & d);
+                    int ph = (__builtin_popcount(alpha & d) + 2 * q_d_par[d]) & 3;
+                    for (int s = 0; s < 4; ++s) {
+                        cd g = GD[s][d][m];
+                        switch (ph) {
+                            case 0: fD[s][d] =  g.real(); break;
+                            case 1: fD[s][d] = -g.imag(); break;
+                            case 2: fD[s][d] = -g.real(); break;
+                            case 3: fD[s][d] =  g.imag(); break;
+                        }
+                    }
+                }
+                for (int s = 0; s < 4; ++s) fwht(fD[s], D);
+                for (int beta = 0; beta < D; ++beta) {
+                    ++res.total_states;
+                    double tmin = 0.0;
+                    double mn = eval_cubic_min(fD[0][beta], fD[1][beta], fD[2][beta], fD[3][beta], tmin);
+                    if (mn < -tol) ++res.n_viol;
+                    if (mn < res.min_f) {
+                        res.min_f = mn;
+                        res.min_f_t = tmin;
+                        res.min_spec = StabStateSpec{sp, Q, alpha, beta};
+                    }
+                }
+            }
+        }
+    }
+    return res;
+}
+
+template <int L>
+uint64_t count_improve_vs_L1(const std::vector<Subspace> &subs,
+                             const std::array<std::array<cd, 4>, 4> &JT,
+                             double L1_ref,
+                             double &min_adv_out,
+                             double tol = 1e-12) {
+    constexpr int n = 2 * L + 1;
+    constexpr int dim = 1 << n;
+    constexpr int MAXD = 1 << n;
+    std::array<std::array<cd, 2>, 2> OpI = {{{cd(1, 0), cd(0, 0)}, {cd(0, 0), cd(1, 0)}}};
+    std::array<std::array<cd, 2>, 2> OpD = {{{cd(-L1_ref, 0), cd(-1, 1)}, {cd(-1, -1), cd(2 - L1_ref, 0)}}};
+    auto MD = build_op<L>(JT, OpD);
+    auto MP = build_op<L>(JT, OpI);
+    cd GD[MAXD][MAXD], GP[MAXD][MAXD];
+    double fD[MAXD], fP[MAXD];
+    int x_arr[MAXD], q_sym_row[MAXN], q_d_par[MAXD], qsym_d[MAXD];
+    uint64_t n_imp = 0;
+    double mn = 1e9;
+    for (const auto &sp : subs) {
+        int k = sp.k, D = 1 << k;
+        double invD = 1.0 / static_cast<double>(D);
+        for (int u = 0; u < D; ++u) {
+            int x = sp.v0;
+            for (int a = 0; a < k; ++a) if ((u >> a) & 1) x ^= sp.basis[a];
+            x_arr[u] = x;
+        }
+        for (int d = 0; d < D; ++d) {
+            for (int u = 0; u < D; ++u) {
+                int r = x_arr[u], c = x_arr[u ^ d];
+                GD[d][u] = MD[r * dim + c] * invD;
+                GP[d][u] = MP[r * dim + c] * invD;
+            }
+            fwht(GD[d], D);
+            fwht(GP[d], D);
+        }
+        int npairs = k * (k - 1) / 2, nQ = 1 << npairs, nA = 1 << k;
+        int pa[16], pb[16], idx = 0;
+        for (int a = 0; a < k; ++a)
+            for (int b = a + 1; b < k; ++b) { pa[idx] = a; pb[idx] = b; ++idx; }
+        for (int Q = 0; Q < nQ; ++Q) {
+            for (int a = 0; a < k; ++a) q_sym_row[a] = 0;
+            for (int p = 0; p < npairs; ++p)
+                if ((Q >> p) & 1) { q_sym_row[pa[p]] |= (1 << pb[p]); q_sym_row[pb[p]] |= (1 << pa[p]); }
+            for (int d = 0; d < D; ++d) {
+                int qp = 0;
+                for (int p = 0; p < npairs; ++p)
+                    if (((Q >> p) & 1) && ((d >> pa[p]) & 1) && ((d >> pb[p]) & 1)) qp ^= 1;
+                q_d_par[d] = qp;
+                int mm = 0;
+                for (int a = 0; a < k; ++a) if ((d >> a) & 1) mm ^= q_sym_row[a];
+                qsym_d[d] = mm;
+            }
+            for (int alpha = 0; alpha < nA; ++alpha) {
+                for (int d = 0; d < D; ++d) {
+                    int m = qsym_d[d] ^ (alpha & d);
+                    int ph = (__builtin_popcount(alpha & d) + 2 * q_d_par[d]) & 3;
+                    cd gd = GD[d][m], gp = GP[d][m];
+                    switch (ph) {
+                        case 0: fD[d] =  gd.real(); fP[d] =  gp.real(); break;
+                        case 1: fD[d] = -gd.imag(); fP[d] = -gp.imag(); break;
+                        case 2: fD[d] = -gd.real(); fP[d] = -gp.real(); break;
+                        case 3: fD[d] =  gd.imag(); fP[d] =  gp.imag(); break;
+                    }
+                }
+                fwht(fD, D);
+                fwht(fP, D);
+                for (int beta = 0; beta < D; ++beta) {
+                    if (fP[beta] <= 1e-12) continue;
+                    double adv = fD[beta];
+                    if (adv < mn) mn = adv;
+                    if (adv < -tol) ++n_imp;
+                }
+            }
+        }
+    }
+    min_adv_out = mn;
+    return n_imp;
+}
+
 bool selftest_stab3(const std::vector<Subspace> &subs3) {
     Mat3 R = {{{0.4, -0.3, 0.2}, {0.1, 0.5, -0.25}, {-0.2, 0.15, 0.35}}};
     auto JT = build_JT(R);
@@ -708,37 +931,91 @@ int main(int argc, char **argv) {
     }
     ofs << "\n  ]";
 
-    // Also compute exact sharp transverse radius bound around R0 along the facet-exterior isotropic direction!
+    // Certify exact 1D-path 2-query cutoffs at fixed eta=0.005 (NOT trace-norm balls!)
+    // via continuous cubic-interpolation W(eps) - L1(eps)*P(eps) >= 0 over ALL STAB_3 and ALL STAB_5!
     if (!fast_mode) {
-        auto test_r0_trans = [&](double eps) -> bool {
-            Mat3 Rp = {{{eps, 0.0, (1.0 + 0.005)/3.0}, {0.0, eps, (1.0 + 0.005)/3.0}, {0.0, 0.0, (1.0 + 0.005)/3.0}}};
-            auto r2 = eval_all<2>(subs5, build_JT(Rp), false);
-            return r2.neg == 720; // strictly only the 1-use PM branches go negative!
+        constexpr double u0 = 1.005 / 3.0;
+        auto emit_path = [&](const char *key, auto make_R, auto make_L1,
+                             double eps_star, const char *eps_exact_str,
+                             double eps_sample_below, double eps_beyond,
+                             bool comma) {
+            std::array<std::array<std::array<cd, 4>, 4>, 4> JT_arr;
+            std::array<double, 4> L1_arr;
+            for (int s = 0; s < 4; ++s) {
+                double e = eps_star * (static_cast<double>(s) / 3.0);
+                JT_arr[s] = build_JT(make_R(e));
+                L1_arr[s] = make_L1(e);
+            }
+            auto c3 = eval_path_cert<1>(subs3, JT_arr, L1_arr, 1e-11);
+            auto c5 = eval_path_cert<2>(subs5, JT_arr, L1_arr, 1e-11);
+            Mat3 R_star = make_R(eps_star);
+            double me_star = min_eig_4x4(build_JT(R_star));
+            double delta_star = trace_dist_J(R_star, R0);
+
+            Mat3 R_sub = make_R(eps_sample_below);
+            auto JT_sub = build_JT(R_sub);
+            auto r1_sub = eval_all<1>(subs3, JT_sub, false);
+            auto r2_sub = eval_all<2>(subs5, JT_sub, false);
+            double min_adv_sub = 0.0;
+            uint64_t n_imp_sub = count_improve_vs_L1<2>(subs5, JT_sub, make_L1(eps_sample_below), min_adv_sub, 1e-12);
+
+            Mat3 R_bey = make_R(eps_beyond);
+            auto JT_bey = build_JT(R_bey);
+            auto r1_bey = eval_all<1>(subs3, JT_bey, false);
+            auto r2_bey = eval_all<2>(subs5, JT_bey, false);
+            double L1_bey = make_L1(eps_beyond);
+            double min_adv_bey = 0.0;
+            uint64_t n_imp_bey = count_improve_vs_L1<2>(subs5, JT_bey, L1_bey, min_adv_bey, 1e-12);
+
+            ofs << "    \"" << key << "\": {\n"
+                << "      \"is_1d_path_only_not_ball\": true,\n"
+                << "      \"eta\": 0.005,\n"
+                << "      \"eps_star_exact\": \"" << eps_exact_str << "\",\n"
+                << "      \"eps_star\": " << eps_star << ",\n"
+                << "      \"delta_star\": " << delta_star << ",\n"
+                << "      \"min_eig_at_eps_star\": " << me_star << ",\n"
+                << "      \"cert_stab3_total\": " << c3.total_states << ",\n"
+                << "      \"cert_stab3_min_f\": " << c3.min_f << ",\n"
+                << "      \"cert_stab3_n_viol\": " << c3.n_viol << ",\n"
+                << "      \"cert_stab5_total\": " << c5.total_states << ",\n"
+                << "      \"cert_stab5_min_f\": " << c5.min_f << ",\n"
+                << "      \"cert_stab5_min_f_t\": " << c5.min_f_t << ",\n"
+                << "      \"cert_stab5_n_viol\": " << c5.n_viol << ",\n"
+                << "      \"sample_below\": {\n"
+                << "        \"eps\": " << eps_sample_below << ",\n"
+                << "        \"L1_minW\": " << r1_sub.min_ratio << ",\n"
+                << "        \"L2_minW\": " << r2_sub.min_ratio << ",\n"
+                << "        \"neg2\": " << r2_sub.neg << ",\n"
+                << "        \"min_adv_vs_L1\": " << min_adv_sub << ",\n"
+                << "        \"n_improve_L1\": " << n_imp_sub << "\n"
+                << "      },\n"
+                << "      \"just_beyond\": {\n"
+                << "        \"eps\": " << eps_beyond << ",\n"
+                << "        \"L1_ref\": " << L1_bey << ",\n"
+                << "        \"L1_minW\": " << r1_bey.min_ratio << ",\n"
+                << "        \"L2_minW\": " << r2_bey.min_ratio << ",\n"
+                << "        \"best_w\": " << r2_bey.min_ratio_w << ",\n"
+                << "        \"best_p\": " << r2_bey.min_ratio_p << ",\n"
+                << "        \"best_w_minus_L1_p\": " << (r2_bey.min_ratio_w - L1_bey * r2_bey.min_ratio_p) << ",\n"
+                << "        \"min_adv_vs_L1\": " << min_adv_bey << ",\n"
+                << "        \"n_improve_L1\": " << n_imp_bey << ",\n"
+                << "        \"best_spec2\": " << json_spec(r2_bey.best_spec) << "\n"
+                << "      }\n"
+                << "    }" << (comma ? "," : "") << "\n";
         };
-        double lo = 0.0, hi = 0.35;
-        for (int it = 0; it < 20; ++it) {
-            double mid = 0.5 * (lo + hi);
-            if (test_r0_trans(mid)) lo = mid;
-            else hi = mid;
-        }
-        Mat3 Rlo = {{{lo, 0.0, (1.0 + 0.005)/3.0}, {0.0, lo, (1.0 + 0.005)/3.0}, {0.0, 0.0, (1.0 + 0.005)/3.0}}};
-        // Also test R_0 + eps*(e1 e1^T + e2 e2^T + e3 e3^T) (isotropic shift) with fixed eta=0.005
-        auto test_r0_iso = [&](double eps) -> bool {
-            Mat3 Rp = {{{eps, 0.0, (1.0 + 0.005)/3.0}, {0.0, eps, (1.0 + 0.005)/3.0}, {0.0, 0.0, (1.0 + 0.005)/3.0 + eps}}};
-            auto r2 = eval_all<2>(subs5, build_JT(Rp), false);
-            return r2.neg == 720;
-        };
-        double lo_i = 0.0, hi_i = 0.35;
-        for (int it = 0; it < 20; ++it) {
-            double mid = 0.5 * (lo_i + hi_i);
-            if (test_r0_iso(mid)) lo_i = mid;
-            else hi_i = mid;
-        }
-        Mat3 Rloi = {{{lo_i, 0.0, (1.0 + 0.005)/3.0}, {0.0, lo_i, (1.0 + 0.005)/3.0}, {0.0, 0.0, (1.0 + 0.005)/3.0 + lo_i}}};
-        ofs << ",\n  \"r0_trans_xy_eps_star\": " << lo
-            << ",\n  \"r0_trans_xy_delta_star\": " << trace_dist_J(Rlo, R0)
-            << ",\n  \"r0_trans_iso_eps_star\": " << lo_i
-            << ",\n  \"r0_trans_iso_delta_star\": " << trace_dist_J(Rloi, R0);
+
+        ofs << ",\n  \"r0_paths_eta_0005\": {\n";
+        emit_path(
+            "xy",
+            [&](double e) -> Mat3 { return {{{e, 0.0, u0}, {0.0, e, u0}, {0.0, 0.0, u0}}}; },
+            [&](double) -> double { return -0.005; },
+            133.0 / 400.0, "133/400", 0.33, 0.33251, true);
+        emit_path(
+            "iso",
+            [&](double e) -> Mat3 { return {{{e, 0.0, u0}, {0.0, e, u0}, {0.0, 0.0, u0 + e}}}; },
+            [&](double e) -> double { return -(0.005 + e); },
+            (-34.0 + std::sqrt(10067.0)) / 200.0, "(-34 + sqrt(10067))/200", 0.20, 0.33168, false);
+        ofs << "  }";
     }
 
     auto t1 = std::chrono::steady_clock::now();

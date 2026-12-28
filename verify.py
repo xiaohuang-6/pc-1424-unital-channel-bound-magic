@@ -72,7 +72,7 @@ def verify_theorem1(t1: dict[str, Any]) -> None:
     if not t1.get("cspo_equals_conv_c1_proved") or not t1.get("exact_rom_collapse_proved"):
         raise AssertionError("Theorem 1 collapse flags invalid")
 
-    # Independently verify R_sep primal & dual certificates over exact 60 STAB_2 vertices!
+    # Independently verify R_sep primal & dual certificates over exact 60 STAB_2 4x4 density matrices!
     c1 = []
     for perm in permutations(range(3)):
         for signs in product((-1, 1), repeat=3):
@@ -90,11 +90,25 @@ def verify_theorem1(t1: dict[str, Any]) -> None:
     R_sep = [[F(x) for x in row] for row in t1["R_sep_exact"]]
     if R_sep != [[F(1, 2), F(-1, 2), F(0)], [F(1, 2), F(1, 2), F(0)], [F(0), F(0), F(1, 2)]]:
         raise AssertionError("Theorem 1 R_sep matrix tampered")
+    # Corrected reference-first dual witness: Y = (II + XX + XY + YX - YY - ZZ)/2
+    if t1.get("dual_witness_pauli") != "(II + XX + XY + YX - YY - ZZ)/2":
+        raise AssertionError("Theorem 1 dual_witness_pauli mismatch")
+    I2 = sp.eye(2)
+    paulis = [I2, sp.Matrix([[0, 1], [1, 0]]), sp.Matrix([[0, -sp.I], [sp.I, 0]]), sp.Matrix([[1, 0], [0, -1]])]
+    Y_mat = (
+        sp.kronecker_product(I2, I2)
+        + sp.kronecker_product(paulis[1], paulis[1])
+        + sp.kronecker_product(paulis[1], paulis[2])
+        + sp.kronecker_product(paulis[2], paulis[1])
+        - sp.kronecker_product(paulis[2], paulis[2])
+        - sp.kronecker_product(paulis[3], paulis[3])
+    ) / 2
     W_sep = ((1, -1, 0), (1, 1, 0), (0, 0, -1))
     dual_val = F(1, 2) + F(1, 2) * sum(W_sep[i][j] * R_sep[i][j] for i in range(3) for j in range(3))
     if dual_val != F(5, 4) or F(t1["R_sep_dual_rom"]) != F(5, 4) or F(t1["R_sep_primal_rom"]) != F(5, 4):
         raise AssertionError("Theorem 1 R_sep RoM != 5/4")
-    # Re-check dual feasibility on ALL 24 Cliffords + 36 product stabilizer states!
+    # Re-check dual feasibility on ALL 24 Cliffords + 36 product stabilizer states (with s_Y = -1 sign reversal)!
+    s_sign = (1, -1, 1)
     axes = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
     for M in c1:
         y = F(1, 2) + F(1, 2) * F(sum(W_sep[i][j] * M[i][j] for i in range(3) for j in range(3)))
@@ -102,11 +116,25 @@ def verify_theorem1(t1: dict[str, Any]) -> None:
             raise AssertionError("Theorem 1 dual infeasible on Clifford vertex")
     for u in axes:
         for v in axes:
-            y = F(1, 2) + F(1, 2) * F(sum(W_sep[i][j] * v[i] * u[j] for i in range(3) for j in range(3)))
+            y = F(1, 2) + F(1, 2) * F(sum(W_sep[i][j] * s_sign[j] * v[i] * u[j] for i in range(3) for j in range(3)))
             if abs(y) > F(1):
                 raise AssertionError("Theorem 1 dual infeasible on product vertex")
-    if not t1["R_sep_dual_check_all60"]["dual_feasible"]:
-        raise AssertionError("Theorem 1 dual_feasible flag false")
+    # Explicitly check Y_mat on |Psi+> = (|01>+|10>)/sqrt(2) equals 1 (catches the wrong printed dual which gave 2)!
+    psi_plus = sp.Matrix([0, 1, 1, 0]) / sp.sqrt(2)
+    if sp.simplify((psi_plus.H * Y_mat * psi_plus)[0]) != 1:
+        raise AssertionError("Theorem 1 dual witness failed on |Psi+>")
+    if not t1["R_sep_dual_check_all60"]["dual_feasible"] or t1["R_sep_dual_check_all60"].get("val_on_psi_plus") != "1":
+        raise AssertionError("Theorem 1 dual_feasible flag false or val_on_psi_plus != 1")
+    if t1.get("rz_strict_gap_domain") != "0 < theta < pi/2":
+        raise AssertionError("Theorem 1 rz_strict_gap_domain mismatch")
+    if t1.get("rz_postsel_rom_formula") != "max(1, (1-p)*(cos(theta)+sin(theta))/(1-p/2))":
+        raise AssertionError("Theorem 1 rz_postsel_rom_formula mismatch")
+    if abs(float(arb(t1.get("depol_T_p060_below_threshold_out_rom_arb", "0"))) - 1.0) > 1e-18:
+        raise AssertionError("Theorem 1 below-threshold R(rho_succ) != max(1, ||b||_1) = 1")
+    rt_pf = t1.get("depol_rt_all_theta_2q_proof", {})
+    if not (rt_pf.get("L1_equals_PM_proved_all_theta") and rt_pf.get("strict_L2_lt_L1_proved_all_theta")
+            and rt_pf.get("tie_at_p_S") and rt_pf.get("reflection_clifford_verified")):
+        raise AssertionError("Theorem 1 depol_rt all-theta proof flags invalid")
     min_eig = float(arb(t1["R_sep_min_eig_J_arb"]))
     expected_me = float((3 - 2 * arb(2).sqrt()) / 8)
     if abs(min_eig - expected_me) > 1e-18 or min_eig <= 0.0:
@@ -159,9 +187,91 @@ def verify_theorem2(cpp: dict[str, Any]) -> None:
     rt40 = cases.get("depol_RT_pi3_p0.40")
     if rt40 is None or rt40["neg2"] != 0:
         raise AssertionError("Theorem 2 depol_RT_pi3_p0.40 unexpected negative witness")
+    # Verify certified 1D-path cutoffs at eta = 0.005 (NOT trace-norm balls!)
+    paths = cpp.get("r0_paths_eta_0005")
+    if not isinstance(paths, dict) or set(paths.keys()) != {"xy", "iso"}:
+        raise AssertionError("Theorem 2 missing r0_paths_eta_0005")
+    for pname, exp_eps, exp_exact in (
+        ("xy", 133.0 / 400.0, "133/400"),
+        ("iso", (-34.0 + float(arb(10067).sqrt())) / 200.0, "(-34 + sqrt(10067))/200"),
+    ):
+        pc = paths[pname]
+        if not pc.get("is_1d_path_only_not_ball"):
+            raise AssertionError(f"Theorem 2 path {pname} missing 1D-path-only flag")
+        if pc.get("eps_star_exact") != exp_exact or abs(pc["eps_star"] - exp_eps) > 1e-12:
+            raise AssertionError(f"Theorem 2 path {pname} eps_star mismatch")
+        if pc["cert_stab3_total"] != 1080 or pc["cert_stab5_total"] != 2423520:
+            raise AssertionError(f"Theorem 2 path {pname} cert totals mismatch")
+        if pc["cert_stab3_n_viol"] != 0 or pc["cert_stab5_n_viol"] != 0:
+            raise AssertionError(f"Theorem 2 path {pname} continuous W-L1*P >= 0 violated")
+        if pc["sample_below"]["n_improve_L1"] != 0 or pc["sample_below"]["neg2"] <= 720:
+            raise AssertionError(f"Theorem 2 path {pname} sample_below invalid")
+        jb = pc["just_beyond"]
+        if jb["n_improve_L1"] <= 0 or jb["best_w_minus_L1_p"] >= -1e-10:
+            raise AssertionError(f"Theorem 2 path {pname} just_beyond did not improve over L1")
+        # Independently evaluate jb["best_spec2"] directly and cross-check against exact analytic formula!
+        u0 = F(1005, 3000)
+        e_b = F(str(jb["eps"]))
+        if pname == "xy":
+            exp_diff = (1 - 2 * u0 - u0 ** 2 - 2 * e_b * u0 - (1 - 3 * u0)) * F(1, 16)
+            R_b = sp.Matrix([[sp.Rational(e_b.numerator, e_b.denominator), 0, sp.Rational(u0.numerator, u0.denominator)],
+                             [0, sp.Rational(e_b.numerator, e_b.denominator), sp.Rational(u0.numerator, u0.denominator)],
+                             [0, 0, sp.Rational(u0.numerator, u0.denominator)]])
+            L1_b = sp.Rational(-1, 200)
+        else:
+            exp_diff = (1 - 2 * u0 - u0 ** 2 - 4 * e_b * u0 - e_b ** 2 - (1 - 3 * u0 - e_b)) * F(1, 16)
+            ue = sp.Rational(u0.numerator, u0.denominator) + sp.Rational(e_b.numerator, e_b.denominator)
+            R_b = sp.Matrix([[sp.Rational(e_b.numerator, e_b.denominator), 0, sp.Rational(u0.numerator, u0.denominator)],
+                             [0, sp.Rational(e_b.numerator, e_b.denominator), sp.Rational(u0.numerator, u0.denominator)],
+                             [0, 0, ue]])
+            L1_b = -sp.Rational(1, 200) - sp.Rational(e_b.numerator, e_b.denominator)
+        # Reconstruct pure 5-qubit stabilizer state vector from jb["best_spec2"]
+        spc = jb["best_spec2"]
+        k_s = int(spc["k"])
+        v_s = [sp.Integer(0)] * 32
+        ipow = [sp.Integer(1), sp.I, sp.Integer(-1), -sp.I]
+        nrm = sp.Integer(1) / sp.sqrt(2 ** k_s)
+        for u_i in range(1 << k_s):
+            x_i = int(spc["v0"])
+            ph_i = 0
+            idx_i = 0
+            for a_i in range(k_s):
+                if (u_i >> a_i) & 1:
+                    x_i ^= int(spc["basis"][a_i])
+                    ph_i += ((int(spc["alpha"]) >> a_i) & 1) + 2 * ((int(spc["beta"]) >> a_i) & 1)
+                for b_i in range(a_i + 1, k_s):
+                    if ((int(spc["Q"]) >> idx_i) & 1) and ((u_i >> a_i) & 1) and ((u_i >> b_i) & 1):
+                        ph_i += 2
+                    idx_i += 1
+            v_s[x_i] = nrm * ipow[ph_i & 3]
+        I2 = sp.eye(2)
+        paulis = [I2, sp.Matrix([[0, 1], [1, 0]]), sp.Matrix([[0, -sp.I], [sp.I, 0]]), sp.Matrix([[1, 0], [0, -1]])]
+        JT_b = sp.kronecker_product(I2, I2) / 4
+        for ii in range(3):
+            for jj in range(3):
+                if R_b[ii, jj]:
+                    JT_b += R_b[ii, jj] * sp.kronecker_product(paulis[jj + 1].T, paulis[ii + 1]) / 4
+        JT_b = JT_b.T
+        OpW = I2 - paulis[1] - paulis[2] - paulis[3]
+        nz_s = [(ii, vv) for ii, vv in enumerate(v_s) if vv != 0]
+        w_dir = sp.Integer(0)
+        p_dir = sp.Integer(0)
+        for r_i, vr_i in nz_s:
+            ro_i, r1_i, r2_i = r_i & 1, (r_i >> 1) & 3, (r_i >> 3) & 3
+            for c_i, vc_i in nz_s:
+                co_i, c1_i, c2_i = c_i & 1, (c_i >> 1) & 3, (c_i >> 3) & 3
+                fac = sp.conjugate(vr_i) * vc_i * JT_b[r1_i, c1_i] * JT_b[r2_i, c2_i]
+                w_dir += fac * OpW[ro_i, co_i]
+                p_dir += fac * I2[ro_i, co_i]
+        adv_dir = float(sp.simplify(w_dir - L1_b * p_dir))
+        if abs(adv_dir - float(exp_diff)) > 1e-12 or abs(jb["best_w_minus_L1_p"] - float(exp_diff)) > 1e-12 or abs(float(p_dir) - jb["best_p"]) > 1e-12:
+            raise AssertionError(f"Theorem 2 path {pname} just_beyond branch mismatch")
 
 
 def verify_theorem3(t3: dict[str, Any]) -> None:
+    b6748 = t3.get("builds_on_issue_6748", {})
+    if b6748.get("commit") != "3049b2fe683f020211df680533a0d1f6ce5e1d2e" or len(b6748.get("reused_ingredients", [])) != 3:
+        raise AssertionError("Theorem 3 missing #6748 attribution metadata")
     s3 = arb(3).sqrt()
     s2 = arb(2).sqrt()
     a0 = (3 + s3) / 12
@@ -176,8 +286,11 @@ def verify_theorem3(t3: dict[str, Any]) -> None:
         raise AssertionError("Theorem 3 radii_comparison too short")
     for row in radii:
         n = int(row["n"])
+        d_pre = arb(1) / ((1 + s3) * n * arb(24) ** n)
         d_old = arb(1) / ((1 + s3) * n * arb(6) ** n)
         d_new = ((base ** n + cw) ** (arb(1) / n) - base) / 6
+        if abs(float(arb(row["d_6748_prerev_arb"]) - d_pre)) > float(d_pre) * 1e-12:
+            raise AssertionError(f"Theorem 3 d_6748_prerev mismatch at n={n}")
         if abs(float(arb(row["d_6748_arb"]) - d_old)) > float(d_old) * 1e-12:
             raise AssertionError(f"Theorem 3 d_6748 mismatch at n={n}")
         if abs(float(arb(row["d_sharp_arb"]) - d_new)) > float(d_new) * 1e-12:
@@ -186,13 +299,20 @@ def verify_theorem3(t3: dict[str, Any]) -> None:
             raise AssertionError(f"Theorem 3 inequality flag false at n={n}")
         if n >= 2 and float(d_new) <= float(d_old):
             raise AssertionError(f"Theorem 3 d_sharp did not beat d_6748 at n={n}")
-        # Verify telescoping inequality directly at 0.999999 * d_sharp
+        # Verify telescoping inequality directly for ALL 1 <= l <= n at (1 - 1e-10) * d_sharp
         dt = d_new * (arb(1) - arb(10) ** (-10))
-        if float((1 + s3) * ((a0 + dt / 2) ** n - a0 ** n) * arb(12) ** n) >= 1.0:
-            raise AssertionError(f"Theorem 3 direct telescoping check failed at n={n}")
+        for l in range(1, n + 1):
+            if float((1 + s3) * ((a0 + dt / 2) ** l - a0 ** l) * arb(12) ** l) >= 1.0:
+                raise AssertionError(f"Theorem 3 direct telescoping check failed at n={n}, l={l}")
 
     # Verify 5-qubit code exact polynomials & root in mpmath.iv
     c5 = t3["code_5q"]
+    if not c5.get("decoder_threshold_not_all_5use_guarantee"):
+        raise AssertionError("Theorem 3 5q decoder scope flag missing")
+    if "-p_succ * b_x - u * p_succ" not in c5.get("fixed_point_lhs", ""):
+        raise AssertionError("Theorem 3 5q normalized fixed_point_lhs mismatch")
+    if c5.get("surface_equation") != "18*u^5 + 15*u^4 - 30*u^3 + 1 = 0":
+        raise AssertionError("Theorem 3 5q surface_equation mismatch")
     if c5["at_octahedron_face_l1"] != "7/8":
         raise AssertionError("Theorem 3 5q octahedron face |b|_1 != 7/8")
     u5 = float(arb(c5["u_surface_arb"]))
@@ -242,6 +362,19 @@ def verify_theorem4(t4: dict[str, Any]) -> None:
         raise AssertionError("Theorem 4 extent(|Rz(pi/8)+>) primal-dual mismatch")
     if len(t4.get("overhead_table", [])) != 6:
         raise AssertionError("Theorem 4 overhead_table length != 6")
+    # Verify depol_sqT crossing scope & Bell+ZZ comparison at p=0.07
+    sqc = t4.get("depol_sqT_seq_vs_1use", {})
+    if "equatorial" not in sqc.get("scope", ""):
+        raise AssertionError("Theorem 4 depol_sqT crossing scope missing")
+    c8 = (arb.pi() / 8).cos() + (arb.pi() / 8).sin()
+    bzz07 = (arb(93) / 100) * c8 / (arb(193) / 200)
+    seq07 = (arb(93) / 100) ** 2 * s2
+    if abs(float(arb(sqc["at_p007"]["one_use_bell_zz_l1_arb"]) - bzz07)) > 1e-9:
+        raise AssertionError("Theorem 4 p=0.07 Bell+ZZ value mismatch")
+    if abs(float(arb(sqc["at_p007"]["two_use_seq_plus_l1_arb"]) - seq07)) > 1e-9:
+        raise AssertionError("Theorem 4 p=0.07 sequential value mismatch")
+    if not (float(bzz07) > float(seq07)):
+        raise AssertionError("Theorem 4 p=0.07 Bell+ZZ ordering invalid")
     # Check postselected retry lower bounds obey p_max <= (R_*^n - 1)/(R_target - 1)
     for row in t4["overhead_table"]:
         R_s = arb(row["R_star_arb"])
@@ -358,6 +491,8 @@ def run_verification(
         "manifest_files_ok": n_manifest,
         "r0_exact_neg2": cases["R0_exact"]["neg2"],
         "r0_exact_tie_nt2": cases["R0_exact"]["tie_nt2"],
+        "r0_iso_eps_star_eta0005": round(cpp["r0_paths_eta_0005"]["iso"]["eps_star"], 10),
+        "r0_xy_eps_star_eta0005": round(cpp["r0_paths_eta_0005"]["xy"]["eps_star"], 10),
         "r_sep_bell_zz_bloch": certs["theorem1"]["R_sep_bell_zz_bloch"],
         "r_sep_rom_exact": certs["theorem1"]["R_sep_dual_rom"],
         "sharp_base_ratio_n15": round(float(arb(certs["theorem3"]["radii_comparison"][7]["improvement_ratio"])), 6),

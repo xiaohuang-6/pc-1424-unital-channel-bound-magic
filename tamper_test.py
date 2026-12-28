@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Adversarial tamper test suite (22 tests) for PC-1424.
+"""Adversarial tamper test suite (28 tests) for PC-1424.
 
 Verifies that verify.py rejects manifest tampering, corrupted primal/dual certificates,
-forged STAB_3/STAB_5 counts, unphysical channels, weakened sharp-radius bounds,
-altered stabilizer-code thresholds, corrupted extent/SRE constants, hardcoded audit
+wrong reference-first dual witness / product sign reversal / R_z domain / robustness max,
+forged STAB_3/STAB_5 counts, unphysical channels, missing #6748 attribution, weakened
+sharp-radius bounds, altered stabilizer-code thresholds / normalized b_x equations,
+corrupted extent/SRE constants, wrong Theorem 4 crossing scope, hardcoded audit
 booleans, and missing discrepancies — each with its exact expected error substring.
 """
 from __future__ import annotations
@@ -232,6 +234,62 @@ def main() -> None:
                 item["discrepancy"] = False
         V.verify_theorem5(c)
     tests.append(("t5_hidden_discrepancy", t22, "discrepancy set mismatch"))
+
+    # 23. Theorem 1 reverted wrong dual witness string
+    def t23() -> None:
+        c = copy.deepcopy(certs0["theorem1"])
+        c["dual_witness_pauli"] = "(II + XX - XY + YX + YY - ZZ)/2"
+        V.verify_theorem1(c)
+    tests.append(("t1_wrong_dual_string", t23, "dual_witness_pauli mismatch"))
+
+    # 24. Theorem 1 reverted R_z strict-gap domain including pi/2
+    def t24() -> None:
+        c = copy.deepcopy(certs0["theorem1"])
+        c["rz_strict_gap_domain"] = "0 < theta <= pi/2"
+        V.verify_theorem1(c)
+    tests.append(("t1_rz_gap_domain", t24, "rz_strict_gap_domain mismatch"))
+
+    # 25. Theorem 1 missing depol_rt all-theta analytical proof flag
+    def t25() -> None:
+        c = copy.deepcopy(certs0["theorem1"])
+        c["depol_rt_all_theta_2q_proof"]["strict_L2_lt_L1_proved_all_theta"] = False
+        V.verify_theorem1(c)
+    tests.append(("t1_rt_all_theta_flag", t25, "depol_rt all-theta proof flags invalid"))
+
+    # 26. Theorem 3 stripped #6748 attribution
+    def t26() -> None:
+        c = copy.deepcopy(certs0["theorem3"])
+        c["builds_on_issue_6748"]["commit"] = "00000000"
+        V.verify_theorem3(c)
+    tests.append(("t3_missing_6748_credit", t26, "missing #6748 attribution"))
+
+    # 27. Theorem 3 reverted unnormalized 5q fixed-point LHS
+    def t27() -> None:
+        c = copy.deepcopy(certs0["theorem3"])
+        c["code_5q"]["fixed_point_lhs"] = "-b_x - u*p_succ"
+        V.verify_theorem3(c)
+    tests.append(("t3_5q_unnorm_bx", t27, "normalized fixed_point_lhs mismatch"))
+
+    # 28. Theorem 4 stripped equatorial crossing scope
+    def t28() -> None:
+        c = copy.deepcopy(certs0["theorem4"])
+        c["depol_sqT_seq_vs_1use"]["scope"] = "all 1-use strategies"
+        V.verify_theorem4(c)
+    tests.append(("t4_sqT_crossing_scope", t28, "crossing scope missing"))
+
+    # 29. Theorem 2 violated continuous W - L1*P >= 0 certificate on xy path
+    def t29() -> None:
+        d = copy.deepcopy(cpp0)
+        d["r0_paths_eta_0005"]["xy"]["cert_stab5_n_viol"] = 1
+        V.verify_theorem2(d)
+    tests.append(("t2_xy_cert_viol", t29, "continuous W-L1*P >= 0 violated"))
+
+    # 30. Theorem 2 missing 1D-path-only disclaimer on iso path
+    def t30() -> None:
+        d = copy.deepcopy(cpp0)
+        d["r0_paths_eta_0005"]["iso"]["is_1d_path_only_not_ball"] = False
+        V.verify_theorem2(d)
+    tests.append(("t2_iso_not_ball_flag", t30, "missing 1D-path-only flag"))
 
     for name, fn, substr in tests:
         expect_fail(name, fn, substr)

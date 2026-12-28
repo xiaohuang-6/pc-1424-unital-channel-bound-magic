@@ -18,7 +18,7 @@ All equation numbers below are **PDF-printed** equation numbers checked directly
 5. **L. Leone, S. F. E. Oliviero, and A. Hamma**, *Stabilizer Rényi Entropy*, Phys. Rev. Lett. **128**, 050402 (2022), https://arxiv.org/abs/2106.12587 (PDF p. 2 inspected + LaTeX source opened).
    - PDF p. 2, Eqs. `(1)`–`(5)`: stabilizer $\alpha$-Rényi entropy $M_\alpha(|\psi\rangle)$, stabilizer linear entropy $M_{\mathrm{lin}}$, stabilizer nullity bound, upper bound $M_2(|\psi\rangle) < \log(d+1)-\log 2$, and Example $M_\alpha(|H^{\otimes n}\rangle)$.
 6. **J. Kitzinger, J. Eisert, and R. Kunjwal**, *Bound magic in multi-qubit systems*, https://arxiv.org/abs/2611.34872 (2026; abstract read for context only — not used in any proof).
-7. **Physics Commons Issue #6748** (accepted, `QingyunQian`): https://github.com/OpenRSI-Foundation/physics-commons/issues/6748 (read in full, including `proof.md`, `revision.md`, and `revision_check.py`, solely to verify 100% disjointness).
+7. **Physics Commons Issue #6748** (accepted, `QingyunQian`, commit `3049b2fe`, including its 25 December 2026 supplement `revision.md`): https://github.com/OpenRSI-Foundation/physics-commons/issues/6748 (read in full, including `proof.md`, `revision.md`, and `revision_check.py`; **Theorem 3.1 directly builds on #6748's facet center $R_0$, witness gap $12^{-l}$, and tying-branch rigidity classification**).
 
 ## Audit Split (Computed Dynamically by `scripts/compute_all.py`)
 
@@ -27,7 +27,7 @@ Zero hardcoded `verified`/`confirmed` booleans appear anywhere in the verificati
 ### `checked_by_calculation` (11 checks; 4 discrepancies/ambiguities caught)
 
 1. `0908.0836_eq9_sign` — `arXiv:0908.0836v3` PDF p. 4 Eq. `(9)`: sign identity matches for all $(\alpha_{n-1}, \gamma_{n-1}) \in \{0,1\}^2$.
-2. `0908.0836_fn18_T_is_not_pi8_gate` — `arXiv:0908.0836v3` PDF p. 1 & p. 4 fn. `[18]`: **discrepancy/notational catch** — $TXT^\dagger=Y, TYT^\dagger=Z$ is the order-3 Clifford $SH$, whereas the standard $\pi/8$ gate maps $X \mapsto (X+Y)/\sqrt{2}$.
+2. `0908.0836_fn18_T_is_not_pi8_gate` — `arXiv:0908.0836v3` PDF p. 1 & p. 4 fn. `[18]`: **discrepancy/notational catch** — $TXT^\dagger=Y, TYT^\dagger=Z$ is the order-3 Clifford $HS^\dagger$ (with $(SH) = T_{\mathrm{CB}}^\dagger$ its inverse), whereas the standard $\pi/8$ gate maps $X \mapsto (X+Y)/\sqrt{2}$.
 3. `0908.0836_fig2b_5q_face_interior` — `arXiv:0908.0836v3` PDF p. 2 Fig. 2b: exact `[[5,1,3]]` output at octahedron face $u=1/3$ has $\|b\|_1 = 7/8 = 0.875 < 1$.
 4. `0908.0838_sec3_steane_T_vs_H_swap` — `arXiv:0908.0838` Sec. 3: **discrepancy caught** — text describes preparing $\rho(f, \sigma_T)^{\otimes 7}$ and fidelity w.r.t. $|T\rangle$ for Reichardt's Steane protocol, which is actually tight on the $|H\rangle$-edge ($\|b\|_1 = 1$ at $u=1/2$) and strictly interior on the $|T\rangle$-face.
 5. `0908.0838_sec5_anticomm_proj_id` — `arXiv:0908.0838` Sec. 5: exact check of $P_i P_{i+1} = C' P_{i+1}/\sqrt{2}$ with unitary $C' = (X+Z)/\sqrt{2}$.

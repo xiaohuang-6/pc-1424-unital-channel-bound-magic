@@ -58,18 +58,63 @@ def build_c1_int() -> list[tuple[tuple[int, int, int], ...]]:
 def build_stab2_bloch_vertices(c1: list[tuple[tuple[int, int, int], ...]]) -> list[dict[str, Any]]:
     """All 60 pure 2-qubit stabilizer states:
     24 Bell-type (entangled) states J(C) + 36 product stabilizer states |u><u| x |v><v|.
-    We store (ref_bloch, out_bloch, R_mat) exact integers, where J = 1/4(II + ref.s x I + I x out.s + sum R_ij s_j^T x s_i).
+    We store (ref_bloch, out_bloch, R_mat) exact integers in the reference-first Choi basis
+    J = 1/4(II + ref.s x I + I x out.s + sum_{i,j} R_ij s_j^T x s_i).
+    Since s_Y^T = -s_Y, a product vertex |u><u| x |v><v| has R_{ij} = s_j * v_i * u_j
+    with s = (+1, -1, +1).
     """
+    s_sign = (1, -1, 1)
     verts = []
     for M in c1:
         verts.append({"kind": "clifford", "ref": (0, 0, 0), "out": (0, 0, 0), "R": M})
     axes = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
     for u in axes:
         for v in axes:
-            R = tuple(tuple(v[i] * u[j] for j in range(3)) for i in range(3))
+            R = tuple(tuple(s_sign[j] * v[i] * u[j] for j in range(3)) for i in range(3))
             verts.append({"kind": "product", "ref": u, "out": v, "R": R})
     assert len(verts) == 60
     return verts
+
+
+def dual_check_all60_matrices(Y_mat: Any, c1: list[tuple[tuple[int, int, int], ...]]) -> dict[str, Any]:
+    """Explicitly check |tr(Y * sigma)| <= 1 on ALL 60 pure STAB_2 4x4 density matrices
+    (24 entangled Clifford Choi states J(C) + 36 product states |u><u| x |v><v|),
+    including Psi+ = (|01> + |10>)/sqrt(2) = J(X).
+    """
+    I2 = sp.eye(2)
+    paulis = [I2, sp.Matrix([[0, 1], [1, 0]]), sp.Matrix([[0, -sp.I], [sp.I, 0]]), sp.Matrix([[1, 0], [0, -1]])]
+    vals_c = []
+    for M in c1:
+        J = sp.kronecker_product(I2, I2) / 4
+        for i in range(3):
+            for j in range(3):
+                if M[i][j]:
+                    J += M[i][j] * sp.kronecker_product(paulis[j + 1].T, paulis[i + 1]) / 4
+        yval = sp.simplify(sp.trace(Y_mat * J))
+        assert yval.is_rational
+        vals_c.append(F(int(sp.numer(yval)), int(sp.denom(yval))))
+    axes = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+    vals_p = []
+    for u in axes:
+        ru = (I2 + u[0] * paulis[1] + u[1] * paulis[2] + u[2] * paulis[3]) / 2
+        for v in axes:
+            rv = (I2 + v[0] * paulis[1] + v[1] * paulis[2] + v[2] * paulis[3]) / 2
+            yval = sp.simplify(sp.trace(Y_mat * sp.kronecker_product(ru, rv)))
+            assert yval.is_rational
+            vals_p.append(F(int(sp.numer(yval)), int(sp.denom(yval))))
+    psi_plus = sp.Matrix([0, 1, 1, 0]) / sp.sqrt(2)
+    y_psi_plus = sp.simplify((psi_plus.H * Y_mat * psi_plus)[0])
+    assert y_psi_plus == 1, f"Dual witness failed on |Psi+>: got {y_psi_plus}"
+    max_abs = max(abs(x) for x in vals_c + vals_p)
+    return {
+        "n_clifford": len(vals_c),
+        "n_product": len(vals_p),
+        "clifford_range": [str(min(vals_c)), str(max(vals_c))],
+        "product_range": [str(min(vals_p)), str(max(vals_p))],
+        "val_on_psi_plus": str(y_psi_plus),
+        "max_abs": str(max_abs),
+        "dual_feasible": max_abs <= F(1),
+    }
 
 
 def exact_mat_comb(terms: list[tuple[F, tuple[tuple[int, int, int], ...]]]) -> list[list[F]]:
@@ -146,6 +191,30 @@ def theorem1_certs() -> dict[str, Any]:
     zero_mat = exact_mat_comb([(F(1, 4), C_I), (F(1, 4), C_X), (F(1, 4), C_Y), (F(1, 4), C_Z)])
     assert all(zero_mat[i][j] == F(0) for i in range(3) for j in range(3))
 
+    # 1a. Verify exact reference-first Choi product-vertex Bloch matrix R_{ij} = s_j v_i u_j (s = (+1,-1,+1))
+    I2 = sp.eye(2)
+    paulis = [I2, sp.Matrix([[0, 1], [1, 0]]), sp.Matrix([[0, -sp.I], [sp.I, 0]]), sp.Matrix([[1, 0], [0, -1]])]
+    def choi_sym(Rmat: Any) -> Any:
+        J = sp.kronecker_product(I2, I2) / 4
+        for i in range(3):
+            for j in range(3):
+                J += Rmat[i, j] * sp.kronecker_product(paulis[j + 1].T, paulis[i + 1]) / 4
+        return J
+
+    s_sign = (1, -1, 1)
+    axes_chk = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
+    for u_v in axes_chk:
+        ru = (I2 + u_v[0] * paulis[1] + u_v[1] * paulis[2] + u_v[2] * paulis[3]) / 2
+        for v_v in axes_chk:
+            rv = (I2 + v_v[0] * paulis[1] + v_v[1] * paulis[2] + v_v[2] * paulis[3]) / 2
+            R_prod = sp.Matrix([[s_sign[j] * v_v[i] * u_v[j] for j in range(3)] for i in range(3)])
+            marg = sp.zeros(4, 4)
+            for j in range(3):
+                marg += u_v[j] * sp.kronecker_product(paulis[j + 1], I2)
+            for i in range(3):
+                marg += v_v[i] * sp.kronecker_product(I2, paulis[i + 1])
+            assert sp.simplify(sp.kronecker_product(ru, rv) - choi_sym(R_prod) - marg / 4) == sp.zeros(4, 4)
+
     # 1b. Exact rational separation example U_CSPO subsetneq U_SP:
     # R_sep = (1/2) * [[1,-1,0],[1,1,0],[0,0,1]]
     R_sep = [[F(1, 2), F(-1, 2), F(0)], [F(1, 2), F(1, 2), F(0)], [F(0), F(0), F(1, 2)]]
@@ -159,10 +228,30 @@ def theorem1_certs() -> dict[str, Any]:
     r_sep_primal = sum(abs(w) for w, _ in primal_sep_terms)
     assert r_sep_primal == F(5, 4)
 
+    # Corrected reference-first dual witness: Y = (II + XX + XY + YX - YY - ZZ)/2
+    Y_sep_mat = (
+        sp.kronecker_product(I2, I2)
+        + sp.kronecker_product(paulis[1], paulis[1])
+        + sp.kronecker_product(paulis[1], paulis[2])
+        + sp.kronecker_product(paulis[2], paulis[1])
+        - sp.kronecker_product(paulis[2], paulis[2])
+        - sp.kronecker_product(paulis[3], paulis[3])
+    ) / 2
     W_sep = ((1, -1, 0), (1, 1, 0), (0, 0, -1))
+    # Verify W_sep matches tr(Y_sep_mat * J(R)) identically for symbolic R!
+    R_sym = sp.Matrix(3, 3, lambda i, j: sp.Symbol(f"R{i}{j}"))
+    tr_Y_sym = sp.simplify(sp.trace(Y_sep_mat * choi_sym(R_sym)))
+    tr_W_sym = sp.Rational(1, 2) + sp.Rational(1, 2) * sum(W_sep[i][j] * R_sym[i, j] for i in range(3) for j in range(3))
+    assert sp.simplify(tr_Y_sym - tr_W_sym) == 0
+
     dual_sep = dual_check_all60(verts, F(1, 2), W_sep, F(1, 2))
+    dual_sep_mat = dual_check_all60_matrices(Y_sep_mat, c1)
+    assert dual_sep_mat["dual_feasible"] and dual_sep_mat["val_on_psi_plus"] == "1"
+    r_sep_dual_sp = sp.simplify(sp.trace(Y_sep_mat * choi_sym(sp.Matrix([[sp.Rational(1, 2), sp.Rational(-1, 2), 0],
+                                                                          [sp.Rational(1, 2), sp.Rational(1, 2), 0],
+                                                                          [0, 0, sp.Rational(1, 2)]]))))
     r_sep_dual = F(1, 2) + F(1, 2) * sum(W_sep[i][j] * R_sep[i][j] for i in range(3) for j in range(3))
-    assert r_sep_dual == F(5, 4) and dual_sep["dual_feasible"]
+    assert r_sep_dual_sp == sp.Rational(5, 4) and r_sep_dual == F(5, 4) and dual_sep["dual_feasible"]
 
     # Check CP (min eigenvalue of J(R_sep) = (3 - 2*sqrt(2))/8 > 0) in exact SymPy + 80-dps arb
     s2 = sp.sqrt(2)
@@ -172,15 +261,6 @@ def theorem1_certs() -> dict[str, Any]:
         [0, 0, 1 - sp.Rational(1, 2), 0],
         [1 + sp.I, 0, 0, 1 + sp.Rational(1, 2)],
     ]) / 4
-    # Recompute J(R) from definition to avoid any manual entry slip!
-    I2 = sp.eye(2)
-    paulis = [I2, sp.Matrix([[0, 1], [1, 0]]), sp.Matrix([[0, -sp.I], [sp.I, 0]]), sp.Matrix([[1, 0], [0, -1]])]
-    def choi_sym(Rmat: Any) -> Any:
-        J = sp.kronecker_product(I2, I2) / 4
-        for i in range(3):
-            for j in range(3):
-                J += Rmat[i, j] * sp.kronecker_product(paulis[j + 1].T, paulis[i + 1]) / 4
-        return J
     J_sep_chk = choi_sym(sp.Matrix([[sp.Rational(1, 2), sp.Rational(-1, 2), 0],
                                     [sp.Rational(1, 2), sp.Rational(1, 2), 0],
                                     [0, 0, sp.Rational(1, 2)]]))
@@ -238,9 +318,18 @@ def theorem1_certs() -> dict[str, Any]:
     p_rz_zz = sp.simplify(sp.trace(sig_rz_zz))  # = 1 - p/2
     rho_rz_zz = sp.simplify(sig_rz_zz / p_rz_zz)
     b_rz_zz = [sp.simplify(sp.trace(rho_rz_zz * paulis[k])) for k in (1, 2, 3)]
-    # Check p_succ * R(rho_out) + (1 - p_succ) * 1 == R_*(E_{p, Rz(theta)}) identically!
-    rom_rz_out = (1 - p) * (c + s) / p_rz_zz
-    assert sp.simplify(p_rz_zz * rom_rz_out + (1 - p_rz_zz) * 1 - r_rz_expected) == 0
+    # Check p_succ * R(rho_out) + (1 - p_succ) * 1 == max(1, (1-p)*(c+s) + p/2) == R_*(E_{p, Rz(theta)}) identically!
+    # Note R(rho_out) = max(1, (1-p)*(c+s)/(1-p/2))!
+    rom_rz_out_l1 = (1 - p) * (c + s) / p_rz_zz
+    assert sp.simplify(p_rz_zz * rom_rz_out_l1 + (1 - p_rz_zz) * 1 - r_rz_expected) == 0
+    # Verify Clifford endpoint theta = pi/2 gives zero gap (p_S = p_CSPO = 0), so strict gap is 0 < theta < pi/2!
+    assert sp.cos(sp.pi / 2) + sp.sin(sp.pi / 2) == 1
+    assert sp.cos(0) + sp.sin(0) == 1
+    # Verify R(rho_succ) = max(1, ||b||_1) for p = 0.60 > p_CSPO(T) gives 1 (not < 1)!
+    p60 = arb(3) / 5
+    s2_chk = arb(2).sqrt()
+    succ_l1_p60 = (1 - p60) * s2_chk / (1 - p60 / 2)
+    assert float(succ_l1_p60) < 1.0 and float(max(arb(1), succ_l1_p60)) == 1.0
     # Verify failed branch (I - ZZ)/2 gives maximally mixed state (RoM = 1)
     P_zz_fail = sp.Matrix.zeros(2, 4)
     P_zz_fail[0, 1] = 1
@@ -314,6 +403,75 @@ def theorem1_certs() -> dict[str, Any]:
             "min_eig_J_at_pS_arb": arb_str(ps_a / 4, 18),
         })
 
+    # 1e. Exact all-theta analytical proof for depol_RT(theta, p):
+    #     (A) L_1(p, theta) = PM(p, theta) = 1 - r*n_1(theta) for ALL theta in (0, 2*pi/3) and ALL p in [0, p_S(theta)]
+    #     (B) Strict 2-query advantage L_2(p, theta) < L_1(p, theta) for ALL theta in (0, 2*pi/3) and ALL p in [0, p_S(theta)),
+    #         while at the free threshold p = p_S(theta) we have L_2 = L_1 = PM = 0 (exact tie).
+    assert sp.simplify(c1_rt + c2_rt + c3_rt - 1) == 0
+    assert sp.simplify(c1_rt ** 2 + c2_rt ** 2 + c3_rt ** 2 - 1) == 0
+    assert sp.simplify(c1_rt * c2_rt + c2_rt * c3_rt + c3_rt * c1_rt) == 0
+    assert sp.simplify(norm1_rt - (1 - 2 * c3_rt)) == 0
+    assert sp.simplify((c1_rt - c3_rt) - 2 * sp.sin(th + sp.pi / 3) / sp.sqrt(3)) == 0
+    # Symmetry: R_nT(2*pi/3 - th) = T_cb * R_nT(th)^T, and T_cb * R_nT(th) * T_cb^T = R_nT(th)
+    assert sp.simplify(R_rt.subs(th, 2 * sp.pi / 3 - th) - sp.Matrix(C_Tcb) * R_rt.T) == sp.zeros(3, 3)
+    assert sp.simplify(sp.Matrix(C_Tcb) * R_rt * sp.Matrix(C_Tcb).T - R_rt) == sp.zeros(3, 3)
+    # 6 weight-2 projector orbits at r = 1 (with a = 1, b in {1,2,3}, sgn in {+1,-1}):
+    assert sp.simplify(norm1_rt * (1 + c1_rt) - (c1_rt + norm1_rt) - c1_rt * (norm1_rt - 1)) == 0
+    assert sp.simplify(norm1_rt * (1 + c2_rt) - (c2_rt + norm1_rt) - c2_rt * (norm1_rt - 1)) == 0
+    assert sp.simplify(norm1_rt * (1 + c3_rt) - (-2 * c3_rt + c1_rt - c2_rt) - 2 * (c2_rt + c3_rt - c3_rt ** 2)) == 0
+    assert sp.simplify((c2_rt + c3_rt - c3_rt ** 2)
+                       - sp.Rational(4, 9) * sp.sin(th / 2) ** 2 * (3 - 4 * sp.sin(th / 2 - sp.pi / 3) ** 2)) == 0
+    # Verify exact single k=3 STAB_5 branch |phi_*> for ALL theta in (0, pi/3] and ALL r = 1-p in (1/n1, 1]:
+    r_sym = sp.Symbol("r", real=True)
+    JT_rt = choi_sym(r_sym * R_rt).T
+    phi_star_spec = {"k": 3, "piv_mask": 28, "v0": 0, "basis": [19, 10, 6], "Q": 5, "alpha": 5, "beta": 4}
+    v_ps = [sp.Integer(0)] * 32
+    ipow_s = [sp.Integer(1), sp.I, sp.Integer(-1), -sp.I]
+    nrm_ps = sp.Integer(1) / sp.sqrt(8)
+    for u_i in range(8):
+        x_i = 0
+        ph_i = 0
+        idx_i = 0
+        for a_i in range(3):
+            if (u_i >> a_i) & 1:
+                x_i ^= phi_star_spec["basis"][a_i]
+                ph_i += ((phi_star_spec["alpha"] >> a_i) & 1) + 2 * ((phi_star_spec["beta"] >> a_i) & 1)
+            for b_i in range(a_i + 1, 3):
+                if ((phi_star_spec["Q"] >> idx_i) & 1) and ((u_i >> a_i) & 1) and ((u_i >> b_i) & 1):
+                    ph_i += 2
+                idx_i += 1
+        v_ps[x_i] = nrm_ps * ipow_s[ph_i & 3]
+    nz_ps = [(idx_x, val_x) for idx_x, val_x in enumerate(v_ps) if val_x != 0]
+    OpW_s = I2 - paulis[1] - paulis[2] - paulis[3]
+    W_ps = sp.Integer(0)
+    P_ps = sp.Integer(0)
+    for rr_i, vr_i in nz_ps:
+        ro_i, r1_i, r2_i = rr_i & 1, (rr_i >> 1) & 3, (rr_i >> 3) & 3
+        for cc_i, vc_i in nz_ps:
+            co_i, c1_i, c2_i = cc_i & 1, (cc_i >> 1) & 3, (cc_i >> 3) & 3
+            fac = sp.conjugate(vr_i) * vc_i * JT_rt[r1_i, c1_i] * JT_rt[r2_i, c2_i]
+            W_ps += fac * OpW_s[ro_i, co_i]
+            P_ps += fac * I2[ro_i, co_i]
+    P_expected = (1 + (c1_rt ** 2 + c2_rt ** 2) * r_sym ** 2) / 16
+    W_expected = (1 - c2_rt * r_sym - (c1_rt - c3_rt) * norm1_rt * r_sym ** 2) / 16
+    diff_expected = r_sym * (r_sym * norm1_rt - 1) * ((c1_rt ** 2 + c2_rt ** 2) * r_sym - (c1_rt - c3_rt)) / 16
+    assert sp.simplify(P_ps - P_expected) == 0
+    assert sp.simplify(W_ps - W_expected) == 0
+    assert sp.simplify((W_ps - (1 - r_sym * norm1_rt) * P_ps) - diff_expected) == 0
+    # Verify exact 2-qubit Clifford U_sym = (I x T_cb*) (Y x Y) SWAP mapping J(R_nT(th))^T -> J(R_nT(2*pi/3-th))^T!
+    S_m = sp.Matrix([[1, 0], [0, sp.I]])
+    H_m = sp.Matrix([[1, 1], [1, -1]]) / sp.sqrt(2)
+    Tcb_u = H_m * S_m.H  # X->Y, Y->Z, Z->X
+    assert sp.simplify(Tcb_u * paulis[1] * Tcb_u.H - paulis[2]) == sp.zeros(2, 2)
+    assert sp.simplify(Tcb_u * paulis[2] * Tcb_u.H - paulis[3]) == sp.zeros(2, 2)
+    assert sp.simplify(Tcb_u * paulis[3] * Tcb_u.H - paulis[1]) == sp.zeros(2, 2)
+    SWAP_m = sp.Matrix([[1, 0, 0, 0], [0, 0, 1, 0], [0, 1, 0, 0], [0, 0, 0, 1]])
+    U_sym = sp.kronecker_product(I2, Tcb_u.conjugate()) * sp.kronecker_product(paulis[2], paulis[2]) * SWAP_m
+    assert sp.simplify(U_sym * U_sym.H - sp.eye(4)) == sp.zeros(4, 4)
+    JT_rt_sym = choi_sym(R_rt).T
+    JT_rt_dual = choi_sym(R_rt.subs(th, 2 * sp.pi / 3 - th)).T
+    assert sp.simplify(U_sym * JT_rt_sym * U_sym.H - JT_rt_dual) == sp.zeros(4, 4)
+
     # Also verify depol_T(0.30) exact numbers
     s2_a = arb(2).sqrt()
     p30 = arb(3) / 10
@@ -331,10 +489,14 @@ def theorem1_certs() -> dict[str, Any]:
         "signed_matrix_units_in_conv_c1": len(units_hit),
         "cspo_equals_conv_c1_proved": True,
         "exact_rom_collapse_proved": True,
+        "reference_first_product_formula": "R_ij = s_j * v_i * u_j with s = (+1, -1, +1) for j = (X, Y, Z)",
+        "dual_witness_pauli": "(II + XX + XY + YX - YY - ZZ)/2",
+        "rz_strict_gap_domain": "0 < theta < pi/2",
+        "rz_postsel_rom_formula": "max(1, (1-p)*(cos(theta)+sin(theta))/(1-p/2))",
         "R_sep_exact": [[str(x) for x in row] for row in R_sep],
         "R_sep_primal_rom": str(r_sep_primal),
         "R_sep_dual_rom": str(r_sep_dual),
-        "R_sep_dual_check_all60": dual_sep,
+        "R_sep_dual_check_all60": dual_sep_mat,
         "R_sep_min_eig_J_arb": arb_str(min_eig_sep),
         "R_sep_bell_zz_p_succ_unnorm": str(p_zz_sep),
         "R_sep_bell_zz_bloch": [str(x) for x in b_zz_sep],
@@ -343,12 +505,25 @@ def theorem1_certs() -> dict[str, Any]:
             "R_star_arb": arb_str(r_t30),
             "pm_minW_arb": arb_str(1 - (1 - p30) * s2_a),
             "ea_p_succ_arb": arb_str(1 - p30 / 2),
-            "ea_out_rom_arb": arb_str(b_t30),
-            "ea_postsel_slack_arb": arb_str((1 - p30 / 2) * b_t30 + p30 / 2 - r_t30, 8),
+            "ea_out_rom_arb": arb_str(max(arb(1), b_t30)),
+            "ea_postsel_slack_arb": arb_str((1 - p30 / 2) * max(arb(1), b_t30) + p30 / 2 - r_t30, 8),
         },
+        "depol_T_p060_below_threshold_out_rom_arb": arb_str(max(arb(1), succ_l1_p60)),
         "depol_rt_family": rt_table,
         "depol_rt_pi3_at_p25_eigs": [{"eig": str(sp.simplify(e)), "mult": int(m)} for e, m in eigs_rt3],
         "depol_rt_pi3_weights_exact": ["1/5", "1/5", "1/5", "1/5", "1/5"],
+        "depol_rt_all_theta_2q_proof": {
+            "angle_domain": "(0, 2*pi/3)",
+            "noise_domain": "[0, p_S(theta))",
+            "tie_at_p_S": True,
+            "L1_equals_PM_proved_all_theta": True,
+            "strict_L2_lt_L1_proved_all_theta": True,
+            "phi_star_spec": phi_star_spec,
+            "P_formula": "(1 + (c1^2 + c2^2)*r^2)/16",
+            "W_formula": "(1 - c2*r - (c1 - c3)*n1*r^2)/16",
+            "W_minus_L1_P_formula": "r*(r*n1 - 1)*((c1^2 + c2^2)*r - (c1 - c3))/16",
+            "reflection_clifford_verified": True,
+        },
     }
 
 
@@ -362,9 +537,10 @@ def theorem3_certs() -> dict[str, Any]:
 
     radii_table = []
     for n in [1, 2, 3, 4, 5, 7, 10, 15, 20]:
-        d_6748 = arb(1) / ((1 + s3) * n * arb(6) ** n)
+        d_6748_init = arb(1) / ((1 + s3) * n * arb(24) ** n)  # pre-revision #6748 bound (4^n smaller than 3049b2fe)
+        d_6748 = arb(1) / ((1 + s3) * n * arb(6) ** n)       # revised #6748 (3049b2fe, 25 Dec 2026 supplement)
         d_sharp = ((base ** n + cw) ** (arb(1) / n) - base) / 6
-        # Verify the exact telescoping inequality holds strictly at 0.999999 * d_sharp for all 1 <= l <= n
+        # Verify the exact telescoping inequality holds strictly at 0.999999999999 * d_sharp for all 1 <= l <= n
         d_test = d_sharp * (arb(1) - arb(10) ** (-12))
         max_lhs_over_rhs = arb(0)
         for l in range(1, n + 1):
@@ -378,9 +554,11 @@ def theorem3_certs() -> dict[str, Any]:
         assert float(a0 + d_sharp / 2) < 0.5
         radii_table.append({
             "n": n,
+            "d_6748_prerev_arb": arb_str(d_6748_init, 16),
             "d_6748_arb": arb_str(d_6748, 16),
             "d_sharp_arb": arb_str(d_sharp, 16),
             "improvement_ratio": arb_str(d_sharp / d_6748, 12),
+            "improvement_vs_prerev": arb_str(d_sharp / d_6748_init, 12),
             "certified_lt_1": float(max_lhs_over_rhs) < 1.0,
         })
 
@@ -428,11 +606,15 @@ def theorem3_certs() -> dict[str, Any]:
         grp5 = grp5 + [smul(st, (0, g)) for st in grp5]
     ps5 = sp.expand(sum((1 if ph == 0 else -1) * u ** (5 - st.count("I")) for ph, st in grp5) / 16)
     lgrp5 = [smul(st, (0, "XXXXX")) for st in grp5]
-    bx5 = sp.expand(sum((1 if ph == 0 else -1) * u ** (5 - st.count("I")) for ph, st in lgrp5) / 16)
+    bx5_unnorm = sp.expand(sum((1 if ph == 0 else -1) * u ** (5 - st.count("I")) for ph, st in lgrp5) / 16)
     assert ps5 == (1 + 15 * u ** 4) / 16
-    assert bx5 == (3 * u ** 5 - 5 * u ** 3) / 8
+    assert bx5_unnorm == (3 * u ** 5 - 5 * u ** 3) / 8
+    bx5_norm = bx5_unnorm / ps5
 
-    # High-precision arb bisection for u5_surf (where -3*bx5 = ps5) and check exact u5_fix = 1/sqrt(7)!
+    # High-precision arb bisection for u5_surf (where -3*p_succ*b_x = p_succ, i.e. 18u^5 + 15u^4 - 30u^3 + 1 = 0)
+    # and check exact u5_fix = 1/sqrt(7) (from -p_succ*b_x - u*p_succ = -u*(3u^2-1)*(7u^2-1)/16)!
+    assert sp.simplify(16 * (-3 * ps5 * bx5_norm - ps5)) == -(18 * u ** 5 + 15 * u ** 4 - 30 * u ** 3 + 1)
+    assert sp.factor(-ps5 * bx5_norm - u * ps5) == -u * (3 * u ** 2 - 1) * (7 * u ** 2 - 1) / 16
     def f5_surf(ua: arb) -> arb:
         return 18 * ua ** 5 + 15 * ua ** 4 - 30 * ua ** 3 + 1
 
@@ -445,9 +627,9 @@ def theorem3_certs() -> dict[str, Any]:
         else:
             hi = mid
     u5_surf = (lo + hi) / 2
-    assert sp.factor(-bx5 - u * ps5) == -u * (3 * u ** 2 - 1) * (7 * u ** 2 - 1) / 16
     u5_fix = arb(1) / arb(7).sqrt()
     d5_6748 = arb(1) / ((1 + s3) * 5 * arb(6) ** 5)
+    d5_sharp = ((base ** 5 + cw) ** (arb(1) / 5) - base) / 6
     # Along the measure-and-prepare ray R_0(eta) = (1+eta)/3 * (e1+e2+e3) e3^T:
     # ||J(eta) - J_0||_1 = eta / sqrt(3)!
     eta5_surf = 3 * u5_surf - 1
@@ -520,6 +702,17 @@ def theorem3_certs() -> dict[str, Any]:
     assert iv_val.a <= 0 <= iv_val.b
 
     return {
+        "builds_on_issue_6748": {
+            "issue": "https://github.com/OpenRSI-Foundation/physics-commons/issues/6748",
+            "commit": "3049b2fe683f020211df680533a0d1f6ce5e1d2e",
+            "reused_ingredients": [
+                "facet s(R) = R_13 + R_23 + R_33 = 1 and barycenter R_0 = (1/3)(e_1+e_2+e_3)e_3^T",
+                "Pauli-lattice witness gap 12^{-l} for non-tying branches in STAB_{2l+1}",
+                "rigidity classification of tying branches at J_0 (fixed stabilizer or single-use factorization)",
+            ],
+            "revised_bound_formula": "1 / ((1 + sqrt(3)) * n * 6^n)",
+            "prerevision_bound_formula": "1 / ((1 + sqrt(3)) * n * 24^n)",
+        },
         "sharp_base_exact": "3 + sqrt(3)",
         "sharp_base_arb": arb_str(base),
         "base_improvement_ratio_exact": "3 - sqrt(3)",
@@ -535,8 +728,10 @@ def theorem3_certs() -> dict[str, Any]:
         },
         "code_5q": {
             "p_succ_poly": str(ps5),
-            "bx_unnorm_poly": str(bx5),
-            "at_octahedron_face_l1": str(sp.simplify(-3 * bx5.subs(u, sp.Rational(1, 3)) / ps5.subs(u, sp.Rational(1, 3)))),
+            "bx_unnorm_poly": str(bx5_unnorm),
+            "fixed_point_lhs": "-p_succ * b_x - u * p_succ = -u*(3*u^2 - 1)*(7*u^2 - 1)/16",
+            "surface_equation": "18*u^5 + 15*u^4 - 30*u^3 + 1 = 0",
+            "at_octahedron_face_l1": str(sp.simplify(-3 * bx5_unnorm.subs(u, sp.Rational(1, 3)) / ps5.subs(u, sp.Rational(1, 3)))),
             "at_octahedron_face_ps": str(ps5.subs(u, sp.Rational(1, 3))),
             "u_surface_arb": arb_str(u5_surf),
             "f_surface_arb": arb_str((1 + s3 * u5_surf) / 2),
@@ -548,6 +743,8 @@ def theorem3_certs() -> dict[str, Any]:
             "eta_fix_arb": arb_str(eta5_fix),
             "delta_choi_fix_arb": arb_str(delta5_fix),
             "ratio_delta_fix_over_6748_n5": arb_str(delta5_fix / d5_6748, 12),
+            "ratio_delta_fix_over_sharp_n5": arb_str(delta5_fix / d5_sharp, 12),
+            "decoder_threshold_not_all_5use_guarantee": True,
             "iv_u5_bracket_contains_zero": bool(iv_val.a <= 0 <= iv_val.b),
         },
         "code_7q_steane": {
@@ -600,18 +797,26 @@ def theorem4_certs() -> dict[str, Any]:
     xi_H = 4 - 2 * s2
     f_H_S = (1 + inv_s2) / 2
     assert abs(float(xi_H - arb(1) / f_H_S)) < 1e-75
-    # 2) |T>: xi = 3 - sqrt(3) = 1/f_T_S via T_CB = SH exact eigenvector triad
+    # 2) |T>: xi = 3 - sqrt(3) = 1/f_T_S via T_CB^dag = SH exact eigenvector triad (eigenvalue e^{i pi/12};
+    #    note T_CB = H S^dag satisfies T_CB X T_CB^dag = Y, T_CB Y T_CB^dag = Z with eigenvalue e^{-i pi/12})
     H_m = sp.Matrix([[1, 1], [1, -1]]) / sp.sqrt(2)
     S_m = sp.Matrix([[1, 0], [0, sp.I]])
-    Tcb_m = S_m * H_m
-    # Analytic eigenvalue lambda = exp(i*pi/12)
+    Tcb_m = H_m * S_m.H
+    Tcb_dag_m = S_m * H_m
+    X_chk = sp.Matrix([[0, 1], [1, 0]])
+    Y_chk = sp.Matrix([[0, -sp.I], [sp.I, 0]])
+    Z_chk = sp.Matrix([[1, 0], [0, -1]])
+    assert sp.simplify(Tcb_m * X_chk * Tcb_m.H - Y_chk) == sp.zeros(2, 2)
+    assert sp.simplify(Tcb_m * Y_chk * Tcb_m.H - Z_chk) == sp.zeros(2, 2)
+    assert sp.simplify(Tcb_dag_m - Tcb_m.H) == sp.zeros(2, 2)
+    # Analytic eigenvalue of Tcb_dag = SH on |T>: lambda = exp(i*pi/12)
     lam_T = sp.exp(sp.I * sp.pi / 12)
     beta_T = sp.acos(1 / sp.sqrt(3))
     ketT = sp.Matrix([sp.cos(beta_T / 2), sp.exp(sp.I * sp.pi / 4) * sp.sin(beta_T / 2)])
-    # Check Tcb_m * ketT == lam_T * ketT numerically to 80 dps
+    # Check Tcb_dag * ketT == lam_T * ketT numerically to 80 dps
     ketT_n = [mp.cos(mp.acos(1 / mp.sqrt(3)) / 2), mp.exp(1j * mp.pi / 4) * mp.sin(mp.acos(1 / mp.sqrt(3)) / 2)]
     inv_sqrt2 = 1 / mp.sqrt(2)
-    Tcb_n = [[inv_sqrt2, inv_sqrt2], [1j * inv_sqrt2, -1j * inv_sqrt2]]
+    Tcb_n = [[inv_sqrt2, inv_sqrt2], [1j * inv_sqrt2, -1j * inv_sqrt2]]  # SH = T_CB^dag
     lam_n = mp.exp(1j * mp.pi / 12)
     v_out = [Tcb_n[0][0] * ketT_n[0] + Tcb_n[0][1] * ketT_n[1], Tcb_n[1][0] * ketT_n[0] + Tcb_n[1][1] * ketT_n[1]]
     eig_res = max(abs(v_out[0] - lam_n * ketT_n[0]), abs(v_out[1] - lam_n * ketT_n[1]))
@@ -700,8 +905,16 @@ def theorem4_certs() -> dict[str, Any]:
         "postselected_rom_bound_formula": "p_k * (R(rho_k) - 1) <= R_*(E)^n - 1",
         "overhead_table": overhead,
         "depol_sqT_seq_vs_1use": {
+            "scope": "equatorial |+>-input strategies only (not optimal 1-use EA)",
             "p_seq_beats_1use_below_exact": "1 - sqrt((2 + sqrt(2))/4)",
             "p_seq_beats_1use_below_arb": arb_str(arb(1) - ((2 + s2) / 4).sqrt()),
+            "p_bell_zz_beats_seq_above_exact": "(3 - sqrt(1 + 8*(cos(pi/8)+sin(pi/8))/sqrt(2)))/2",
+            "p_bell_zz_beats_seq_above_arb": arb_str((arb(3) - (arb(1) + 8 * (c8 + s8) / s2).sqrt()) / 2),
+            "at_p007": {
+                "one_use_plus_l1_arb": arb_str((arb(93) / 100) * (c8 + s8), 12),
+                "two_use_seq_plus_l1_arb": arb_str((arb(93) / 100) ** 2 * s2, 12),
+                "one_use_bell_zz_l1_arb": arb_str((arb(93) / 100) * (c8 + s8) / (arb(193) / 200), 12),
+            },
             "p_S_arb": arb_str(arb(1) - arb(1) / (c8 + s8)),
             "p_CSPO_arb": arb_str(2 * (c8 + s8 - 1) / (2 * (c8 + s8) - 1)),
         },
@@ -750,7 +963,7 @@ def theorem5_audit(t1: dict[str, Any], t3: dict[str, Any], t4: dict[str, Any]) -
     pi8_maps_X_to_Y = (T_pi8 * sp.Matrix([1, 0, 0]) == sp.Matrix([0, 1, 0]))
     add_check("0908.0836_fn18_T_is_not_pi8_gate", "arXiv:0908.0836v3 PDF p.1 & p.4 fn. [18]",
               bool(cb_maps_X_to_Y), bool(pi8_maps_X_to_Y),
-              note="fn. [18] T satisfies TXT^d=Y, TYT^d=Z (order-3 Clifford SH), whereas the pi/8 gate gives (X+Y)/sqrt(2); notational ambiguity vs standard T=diag(1,e^{i pi/4})")
+              note="fn. [18] T satisfies TXT^d=Y, TYT^d=Z (order-3 Clifford HS^dag), whereas the pi/8 gate gives (X+Y)/sqrt(2); notational ambiguity vs standard T=diag(1,e^{i pi/4})")
 
     # 3. arXiv:0908.0836v3 PDF p. 2 Fig. 2b: 5-qubit code at octahedron face u=1/3 strictly inside (|b|_1 = 7/8 < 1)
     l1_5_face = float(sp.Rational(t3["code_5q"]["at_octahedron_face_l1"]))
